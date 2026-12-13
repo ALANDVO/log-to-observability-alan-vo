@@ -111,6 +111,10 @@ class ArchitectureDetector:
                 gateway_outgoing_targets[src].add(tgt)
         
         # Add inferred edges for gateways missing connections to business services
+        # This heuristic works complementarily with explicit edge detection:
+        # - It fills in gaps for services the gateway does NOT have explicit edges to
+        # - It preserves and builds upon existing explicit edges (not a complete fallback)
+        # - Maintains backward compatibility with existing topology detection
         for gw in gateway_names:
             existing_targets = gateway_outgoing_targets.get(gw, set())
             missing_targets = [tgt for tgt in other_services if tgt not in existing_targets]
