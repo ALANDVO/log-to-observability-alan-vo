@@ -186,3 +186,86 @@ def test_gateway_no_inferred_edges_when_all_explicit():
     all_possible = {("api-gateway", s) for s in ["order-service", "payment-service", "inventory-service", "shipping-service"]}
     inferred_edges = all_possible - edges
     assert len(inferred_edges) == 0, f"Expected no inferred edges when all explicit edges exist, but got: {inferred_edges}"
+
+
+def test_gateway_inferred_edges_complementary_behavior():
+    """Test that gateway inferred edges work complementarily with explicit edge detection.
+    
+    Verifies the three scenarios:
+    1. When gateway has partial explicit edges, inferred edges fill gaps (not complete fallback)
+    2. When gateway has all explicit edges, no inferred edges are added (backward compatibility)
+    3. When gateway has no explicit edges, inferred edges are added as fallback
+    """
+    from app.services.log_parser import LogParser
+    from app.services.architecture_detector import ArchitectureDetector
+    
+    # Scenario 1: Gateway with partial explicit edges (1 of 3 business services)
+    # Gateway has explicit edge to order-service only
+    raw_logs_partial = """
+    {"ts": "2026-10-12T10:00:00Z", "service": "api-gateway", "method": "GET", "path": "/api/v1/orders", "status": 200, "duration_ms": 35, "caller": "10.0.0.1", "downstream": "order-service"}
+    {"ts": "2026-10-12T10:00:01Z", "service": "order-service", "method": "POST", "path": "/orders", "status": 200, "duration_ms": 90, "caller": "api-gateway", "datastore": "postgres"}
+    {"ts": "2026-10-12T10:00:02Z", "service": "payment-service", "method": "POST", "path": "/charge", "status": 200, "duration_ms": 110, "datastore": "redis"}
+    {"ts": "2026-10-12T10:00:03Z", "service": "inventory-service", "method": "GET", "path": "/items", "status": 200, "duration_ms": 45}
+    {"ts": "2026-10-12T10:00:04Z", "service": "shipping-service", "method": "GET", "path": "/shipments", "status": 200, "duration_ms": 50}
+    """
+    events = LogParser.parse_text(raw_logs_partial)
+    arch = ArchitectureDetector.detect(events)
+    
+    edges = {(e.source, e.target) for e in arch.topology}
+    gateway_edges = {(e.source, e.target) for e in arch.topology if e.source == "api-gateway"}
+    
+    # Gateway has explicit edge to order-service
+    assert ("api-gateway", "order-service") in edges, "Should have explicit edge to order-service"
+    
+    # Gateway should get inferred edges to remaining services (payment, inventory, shipping)
+    # but NOT duplicate the explicit edge
+    assert ("api-gateway", "payment-service") in edges, "Should infer edge to payment-service (gap fill)"
+    assert ("api-gateway", "inventory-service") in edges, "Should infer edge to inventory-service (gap fill)"
+    assert ("api-gateway", "shipping-service") in edges, "Should infer edge to shipping-service (gap fill)"
+    
+    # Should have exactly 4 gateway edges: 1 explicit + 3 inferred
+    assert len(gateway_edges) == 4, f"Expected 4 gateway edges (1 explicit + 3 inferred), got {len(gateway_edges)}"
+    
+    # Scenario 2: Gateway with all explicit edges should have NO inferred edges
+    raw_logs_all_explicit = """
+    {"ts": "2026-10-12T10:00:00Z", "service": "api-gateway", "method": "GET", "path": "/api/v1/orders", "status": 200, "duration_ms": 35, "caller": "10.0.0.1", "downstream": "order-service"}
+    {"ts": "2026-10-12T10:00:01Z", "service": "order-service", "method": "POST", "path": "/orders", "status": 200, "duration_ms": 90, "caller": "api-gateway", "datastore": "postgres"}
+    {"ts": "2026-10-12T10:00:02Z", "service": "payment-service", "method": "POST", "path": "/charge", "status": 200, "duration_ms": 110, "datastore": "redis", "caller": "api-gateway", "downstream": "payment-service"}
+    {"ts": "2026-10-12T10:00:03Z", "service": "inventory-service", "method": "GET", "path": "/items", "status": 200, "duration_ms": 45, "caller": "api-gateway", "downstream": "inventory-service"}
+    {"ts": "2026-10-12T10:00:04Z", "service": "shipping-service", "method": "GET", "path": "/shipments", "status": 200, "duration_ms": 50, "caller": "api-gateway", "downstream": "shipping-service"}
+    """
+    events = LogParser.parse_text(raw_logs_all_explicit)
+    arch = ArchitectureDetector.detect(events)
+    
+    edges = {(e.source, e.target) for e in arch.topology}
+    gateway_edges = {(e.source, e.target) for e in arch.topology if e.source == "api-gateway"}
+    
+    # Gateway has explicit edges to ALL business services
+    assert ("api-gateway", "order-service") in edges
+    assert ("api-gateway", "payment-service") in edges
+    assert ("api-gateway", "inventory-service") in edges
+    assert ("api-gateway", "shipping-service") in edges
+    
+    # No inferred edges should be added since all explicit edges exist
+    all_possible = {("api-gateway", s) for s in ["order-service", "payment-service", "inventory-service", "shipping-service"]}
+    inferred_edges = all_possible - edges
+    assert len(inferred_edges) == 0, f"Expected no inferred edges when all explicit edges exist, but got: {inferred_edges}"
+    
+    # Scenario 3: Gateway with NO explicit edges - should get inferred edges as fallback
+    raw_logs_no_explicit = """
+    {"ts": "2026-10-12T10:00:00Z", "service": "api-gateway", "method": "GET", "path": "/health", "status": 200, "duration_ms": 5}
+    {"ts": "2026-10-12T10:00:01Z", "service": "order-service", "method": "POST", "path": "/orders", "status": 200, "duration_ms": 90}
+    {"ts": "2026-10-12T10:00:02Z", "service": "payment-service", "method": "POST", "path": "/charge", "status": 200, "duration_ms": 110, "datastore": "redis"}
+    {"ts": "2026-10-12T10:00:03Z", "service": "inventory-service", "method": "GET", "path": "/items", "status": 200, "duration_ms": 45}
+    {"ts": "2026-10-12T10:00:04Z", "service": "shipping-service", "method": "GET", "path": "/shipments", "status": 200, "duration_ms": 50}
+    """
+    events = LogParser.parse_text(raw_logs_no_explicit)
+    arch = ArchitectureDetector.detect(events)
+    
+    edges = {(e.source, e.target) for e in arch.topology}
+    gateway_edges = {(e.source, e.target) for e in arch.topology if e.source == "api-gateway"}
+    
+    # Gateway should get inferred edges to all business services as fallback
+    assert len(gateway_edges) == 4, f"Expected 4 inferred edges when no explicit edges, got {len(gateway_edges)}: {gateway_edges}"
+    for svc in ["order-service", "payment-service", "inventory-service", "shipping-service"]:
+        assert ("api-gateway", svc) in edges, f"Expected inferred edge to {svc} when no explicit edges exist"
