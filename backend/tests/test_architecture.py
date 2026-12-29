@@ -269,3 +269,30 @@ def test_gateway_inferred_edges_complementary_behavior():
     assert len(gateway_edges) == 4, f"Expected 4 inferred edges when no explicit edges, got {len(gateway_edges)}: {gateway_edges}"
     for svc in ["order-service", "payment-service", "inventory-service", "shipping-service"]:
         assert ("api-gateway", svc) in edges, f"Expected inferred edge to {svc} when no explicit edges exist"
+
+
+def test_no_gateway_when_no_gateway_events():
+    """Test that architecture detection works when there are no gateway services."""
+    raw_logs = """
+{"ts": "2026-10-12T10:00:00Z", "service": "order-service", "method": "POST", "path": \"/orders\", "status\": 200, "duration_ms": 95, "caller": "api-gateway", "downstream": "payment-service", "datastore": "postgres", "msg": "created order"}
+{"ts": "2026-10-12T10:00:01Z", "service": "payment-service", "method": "POST", "path": \"/charge\", "status": 200, "duration_ms": 150, "caller": "order-service", "downstream": "notification-worker", "msg": "dispatched receipt"}
+{"ts": "2026-10-12T10:00:02Z", "service": "notification-worker", "method": "POST", "path": \"/notify", "status": 200, "duration_ms": 30, "caller": "payment-service", "msg": "notification sent"}
+{"ts": "2026-10-12T10:00:03Z", "service": "auth-service", "method": "POST", "path": \"/verify\", "status": 200, "duration_ms": 25, "caller": "api-gateway", "msg": "token verified"}
+""".strip()
+    events = LogParser.parse_text(raw_logs)
+    arch = ArchitectureDetector.detect(events, title="No Gateway Test")
+
+    service_names = {s.name for s in arch.services}
+    assert "order-service" in service_names
+    assert "payment-service" in service_names
+    assert "notification-worker" in service_names
+    assert "auth-service" in service_names
+
+    # No gateway should be detected
+    gateway_services = [s for s in arch.services if s.role == "gateway"]
+    assert len(gateway_services) == 0, f"Expected no gateway services, but got: {gateway_services}"
+
+    # Verify topology edges exist between non-gateway services
+    edges = {(e.source, e.target) for e in arch.topology}
+    assert ("order-service", "payment-service") in edges
+    assert ("payment-service", "notification-worker") in edges
